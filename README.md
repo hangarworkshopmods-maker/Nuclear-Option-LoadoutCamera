@@ -1,10 +1,14 @@
 # Loadout Camera
 
-**Nuclear Option · Version 1.3.1 · BepInEx 5**
+**Nuclear Option · Version 1.3.2 · BepInEx 5**
 
 Take control of the camera in the aircraft loadout menu. The preview stays still until you move it. Orbit around the aircraft, zoom in on a pylon or look straight up at the belly while you compare loadouts.
 
-[**Download LoadoutCamera.dll**](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/download/v1.3.1/LoadoutCamera.dll) · [ZIP with folders and README](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/download/v1.3.1/Nuclear-Option-LoadoutCamera-1.3.1.zip) · [Release notes](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/tag/v1.3.1)
+[**Download LoadoutCamera.dll**](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/download/v1.3.2/LoadoutCamera.dll) · [Release notes](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/tag/v1.3.2)
+
+## Hotfix 1.3.2
+
+The CI-22 Cricket's main landing gear now stays at the correct size when you turn on **Lift aircraft** and orbit underneath. Previously, the oversized gear could block almost the entire view.
 
 ## Hotfix 1.3.1
 
@@ -42,16 +46,11 @@ Tested on Windows with Nuclear Option 0.35 and BepInEx 5.4.23.6. This plugin wor
 
 1. Close Nuclear Option. In Steam, right-click the game and choose **Manage → Browse local files** to open the folder containing `NuclearOption.exe`.
 2. If you already have BepInEx 5, skip this step. Otherwise install the Windows x64 build of [BepInEx 5](https://github.com/BepInEx/BepInEx/releases) in the game folder, launch the game once and close it.
-3. Choose **one** download below.
-
-| Download | Where to put it |
-| --- | --- |
-| [**Download LoadoutCamera.dll**](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/download/v1.3.1/LoadoutCamera.dll) | Drop the file directly into `BepInEx\plugins`. |
-| [ZIP with folders and README](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/download/v1.3.1/Nuclear-Option-LoadoutCamera-1.3.1.zip) | Extract the included `BepInEx` folder next to `NuclearOption.exe` and merge the folders. |
+3. [Download LoadoutCamera.dll](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/download/v1.3.2/LoadoutCamera.dll) and place it in `BepInEx\plugins`.
 
 **Updating?** Replace the existing `LoadoutCamera.dll` wherever you installed it. Keep only one copy under `plugins`, including subfolders.
 
-**Restart required.** BepInEx loads this plugin when the game starts. If you copied the DLL while Nuclear Option was running, fully exit the game and launch it again. Check `BepInEx\LogOutput.log` for `Loading [Loadout Camera 1.3.1]` to confirm that the plugin loaded.
+**Restart required.** BepInEx loads this plugin when the game starts. If you copied the DLL while Nuclear Option was running, fully exit the game and launch it again. Check `BepInEx\LogOutput.log` for `Loading [Loadout Camera 1.3.2]` to confirm that the plugin loaded.
 
 ### Uninstall
 
@@ -67,18 +66,18 @@ Offline tests on Nuclear Option 0.35 covered the stock A-19 Brawler and the F15-
 
 ## Build from source
 
-Use a Windows PC with PowerShell 7, the 64-bit .NET Framework C# compiler, a local Nuclear Option installation and BepInEx 5. The script references the installed game and BepInEx assemblies directly. It packages only the plugin DLL and the player instructions.
+Use a Windows PC with PowerShell 7, the 64-bit .NET Framework C# compiler, a local Nuclear Option installation and BepInEx 5. The script references the installed game and BepInEx assemblies directly. It builds a single DLL.
 
-1. Download the source at tag `v1.3.1` or clone this repository. Open PowerShell 7 in the folder containing `build.ps1`.
+1. Download the source at tag `v1.3.2` or clone this repository. Open PowerShell 7 in the folder containing `build.ps1`.
 2. Run the following command, replacing the example path with the folder containing your `NuclearOption.exe`.
 
 ```powershell
 .\build.ps1 -GamePath 'C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option'
 ```
 
-3. Find the compiled DLL at `build\LoadoutCamera.dll` and the installable ZIP at `build\Nuclear-Option-LoadoutCamera-1.3.1.zip`. The script checks the ZIP contents and compares the packaged DLL with the compiled one. To install your build, follow the installation steps above.
+3. Copy `build\LoadoutCamera.dll` into `BepInEx\plugins` or replace your existing copy, then restart the game.
 
-The source is in [src/LoadoutCamera.cs](src/LoadoutCamera.cs). The [build script](build.ps1) reads the [player instructions](package/README.txt) from this repository. A missing assembly error usually means the game path or BepInEx installation needs checking.
+The [build script](build.ps1) compiles [src/LoadoutCamera.cs](src/LoadoutCamera.cs). If the compiler reports a missing assembly, check your game path and BepInEx installation.
 
 ## Reporting problems
 

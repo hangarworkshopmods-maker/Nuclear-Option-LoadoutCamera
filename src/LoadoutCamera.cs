@@ -11,7 +11,7 @@ using UnityEngine.UI;
 
 namespace LoadoutCamera
 {
-    [BepInPlugin(Id, "Loadout Camera", "1.3.1")]
+    [BepInPlugin(Id, "Loadout Camera", "1.3.2")]
     [DefaultExecutionOrder(31000)]
     public sealed class Plugin : BaseUnityPlugin
     {
@@ -309,7 +309,10 @@ namespace LoadoutCamera
             var src = r.transform;
             var dest = s.copy.transform;
             dest.SetPositionAndRotation(src.position+Vector3.up*liftHeight,src.rotation);
-            dest.localScale = src.lossyScale;
+            // BakeMesh(false) already includes the rig scale in its vertex
+            // positions. Reapplying lossyScale enlarges the CI-22 main gear
+            // by 108x. Static mesh filters still need their transform scale.
+            dest.localScale = s.skin ? Vector3.one : src.lossyScale;
             r.GetSharedMaterials(materials);
             bool dirty = s.assigned == null || materials.Count != s.assigned.Length;
             for (int k=0;!dirty && k<materials.Count;k++) dirty = materials[k] != s.assigned[k];
