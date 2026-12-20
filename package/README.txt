@@ -1,4 +1,4 @@
-Loadout Camera 1.5.0 for Nuclear Option
+Loadout Camera 1.5.1 for Nuclear Option
 ======================================
 
 Inspect weapons, pylons and landing gear from any angle in the loadout menu.
@@ -14,7 +14,7 @@ Installation
 2. Place LoadoutCamera.dll in BepInEx\plugins. If updating, replace the
    existing DLL in its current location. Keep only one copy under plugins.
 3. Start the game and open the aircraft loadout menu.
-4. To check the version, look for Loading [Loadout Camera 1.5.0] in
+4. To check the version, look for Loading [Loadout Camera 1.5.1] in
    BepInEx\LogOutput.log.
 
 Lift Aircraft

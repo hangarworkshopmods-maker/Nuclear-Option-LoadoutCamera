@@ -1,12 +1,16 @@
 # Loadout Camera
 
-**Nuclear Option · Version 1.5.0 · BepInEx 5**
+**Nuclear Option · Version 1.5.1 · BepInEx 5**
 
 Stop the automatic rotation in the loadout menu. Inspect the aircraft from any angle and keep the same view while you swap weapons.
 
-[**Download LoadoutCamera.dll**](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/download/v1.5.0/LoadoutCamera.dll) · [Release notes](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/tag/v1.5.0) · [Installation](#installation) · [Build from source](#build-from-source)
+[**Download LoadoutCamera.dll**](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/download/v1.5.1/LoadoutCamera.dll) · [Release notes](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/tag/v1.5.1) · [Installation](#installation) · [Build from source](#build-from-source)
 
-## New in 1.5.0 · Open Weapon Bays
+## 1.5.1 hotfix · Flight Mode
+
+On some custom aircraft, the small links on both main landing gear legs stayed suspended below the aircraft after retraction. They now follow the wheels as the gear retracts or extends, even when you reverse the animation midway. Updating Loadout Camera is enough.
+
+## Open Weapon Bays
 
 Select the **KR-67 Ifrit** and click **Open Weapon Bays** below **Lift Aircraft**. The side doors open faster than the belly doors. Click again at any point to reverse the motion. Change a weapon while the doors are open to see where it sits.
 
@@ -47,11 +51,11 @@ Tested on Windows with Nuclear Option 0.35 and BepInEx 5.4.23.6. This plugin wor
 
 1. Close Nuclear Option. In Steam, right-click the game and choose **Manage → Browse local files** to open the folder containing `NuclearOption.exe`.
 2. If you already have BepInEx 5, skip this step. Otherwise install the Windows x64 build of [BepInEx 5](https://github.com/BepInEx/BepInEx/releases) in the game folder, launch the game once and close it.
-3. [Download LoadoutCamera.dll](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/download/v1.5.0/LoadoutCamera.dll) and place it in `BepInEx\plugins`.
+3. [Download LoadoutCamera.dll](https://github.com/hangarworkshopmods-maker/Nuclear-Option-LoadoutCamera/releases/download/v1.5.1/LoadoutCamera.dll) and place it in `BepInEx\plugins`.
 
 **Updating?** Replace the existing `LoadoutCamera.dll` wherever you installed it. Keep only one copy under `plugins`, including subfolders.
 
-**Restart required.** BepInEx loads this plugin when the game starts. If you copied the DLL while Nuclear Option was running, fully exit the game and launch it again. Check `BepInEx\LogOutput.log` for `Loading [Loadout Camera 1.5.0]` to confirm that the plugin loaded.
+**Restart required.** BepInEx loads this plugin when the game starts. If you copied the DLL while Nuclear Option was running, fully exit the game and launch it again. Check `BepInEx\LogOutput.log` for `Loading [Loadout Camera 1.5.1]` to confirm that the plugin loaded.
 
 ### Uninstall
 

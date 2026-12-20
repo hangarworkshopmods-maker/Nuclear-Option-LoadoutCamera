@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $plugin = 'LoadoutCamera'
-$version = '1.5.0'
+$version = '1.5.1'
 $game = (Resolve-Path -LiteralPath $GamePath).Path
 $managed = Join-Path $game 'NuclearOption_Data\Managed'
 $core = Join-Path $game 'BepInEx\core'

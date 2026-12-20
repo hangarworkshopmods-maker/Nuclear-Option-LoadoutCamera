@@ -11,7 +11,7 @@ using UnityEngine.UI;
 
 namespace LoadoutCamera
 {
-    [BepInPlugin(Id, "Loadout Camera", "1.5.0")]
+    [BepInPlugin(Id, "Loadout Camera", "1.5.1")]
     [DefaultExecutionOrder(31000)]
     public sealed class Plugin : BaseUnityPlugin
     {
@@ -621,7 +621,8 @@ namespace LoadoutCamera
                     for (int side = 0; side < 2; side++)
                     {
                         var parts = new List<Transform>();
-                        foreach (var name in new[] { "barrels", "sliders", "stubs", "stays", "rods", "shoes" })
+                        // Some custom rigs mount both torque links to the bay, outside the strut hierarchy.
+                        foreach (var name in new[] { "barrels", "sliders", "stubs", "stays", "rods", "forks", "ties", "shoes" })
                         {
                             var pair = Read<Transform[]>(rig, name);
                             if (pair != null && pair.Length > side) parts.Add(pair[side]);
