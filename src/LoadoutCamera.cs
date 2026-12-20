@@ -11,7 +11,7 @@ using UnityEngine.UI;
 
 namespace LoadoutCamera
 {
-    [BepInPlugin(Id, "Loadout Camera", "1.3.0")]
+    [BepInPlugin(Id, "Loadout Camera", "1.3.1")]
     [DefaultExecutionOrder(31000)]
     public sealed class Plugin : BaseUnityPlugin
     {
@@ -143,6 +143,14 @@ namespace LoadoutCamera
             public Material[] assigned;
             public bool hadProperties;
         }
+        // Lights and local-space lamp particles can share a transform. Keep the
+        // original URP lights and blink effects, moving only pure visual branches.
+        private struct Lamp
+        {
+            public Transform anchor;
+            public Vector3 local;
+        }
+        private static readonly List<Lamp> lamps = new List<Lamp>();
         private static readonly List<Surface> surfaces = new List<Surface>();
         private static readonly List<Renderer> hidden = new List<Renderer>();
         private static readonly List<Material> materials = new List<Material>();
@@ -173,6 +181,9 @@ namespace LoadoutCamera
                 display = null;
             }
             foreach (var item in surfaces) if (item.baked) UnityEngine.Object.Destroy(item.baked);
+            foreach (var lamp in lamps)
+                if (lamp.anchor) lamp.anchor.localPosition = lamp.local;
+            lamps.Clear();
             surfaces.Clear();
             materials.Clear();
         }
@@ -181,6 +192,27 @@ namespace LoadoutCamera
         {
             drawing = false;
             DropCache();
+        }
+
+        private static bool IsLampBranch(Transform anchor)
+        {
+            if (!anchor.parent) return false;
+            foreach (var c in anchor.GetComponentsInChildren<Component>(true))
+            {
+                if (c is Transform || c is Light || c is ParticleSystemRenderer || c is MeshFilter) continue;
+                if (c is ParticleSystem && ((ParticleSystem)c).main.simulationSpace == ParticleSystemSimulationSpace.Local) continue;
+                if (c && c.GetType().Name == "UniversalAdditionalLightData") continue;
+                // Never move a physical part, a mesh or an arbitrary script.
+                return false;
+            }
+            return true;
+        }
+
+        private static bool HasAncestor(Transform node, HashSet<Transform> set)
+        {
+            for (var p = node.parent; p; p = p.parent)
+                if (set.Contains(p)) return true;
+            return false;
         }
 
         private static void Gather()
@@ -192,18 +224,33 @@ namespace LoadoutCamera
             roots.Add(preview);
             if (previewNodes != null)
                 foreach (var tr in previewNodes) if (tr) roots.Add(tr);
+            // Aerodynamic mounts such as the C-75 AESA and EW-25 radome
+            // detach from the aircraft hierarchy after the menu snapshots it.
+            var weapons = aircraft.weaponManager;
+            if (weapons && weapons.hardpointSets != null)
+                foreach (var set in weapons.hardpointSets)
+                {
+                    if (set == null || set.hardpoints == null) continue;
+                    foreach (var point in set.hardpoints)
+                    {
+                        if (point == null) continue;
+                        var mount = point.GetSpawnedPrefab();
+                        if (mount) roots.Add(mount.transform);
+                    }
+                }
             var equipment = AccessTools.Field(typeof(Aircraft),"groundEquipment").GetValue(aircraft) as GameObject[];
-            var leave = new HashSet<Renderer>();
+            var leave = new HashSet<Transform>();
             if (equipment != null)
                 foreach (var go in equipment)
-                    if (go) foreach (var r in go.GetComponentsInChildren<Renderer>(true)) leave.Add(r);
+                    if (go) foreach (var node in go.GetComponentsInChildren<Transform>(true)) leave.Add(node);
+            var effects = new HashSet<Transform>();
             var lods = new HashSet<Renderer>();
             var high = new HashSet<Renderer>();
             foreach (var tr in roots)
             {
-                var parent = tr.parent;
-                while (parent && !roots.Contains(parent)) parent = parent.parent;
-                if (parent) continue;
+                if (HasAncestor(tr, roots) || leave.Contains(tr)) continue;
+                foreach (var light in tr.GetComponentsInChildren<Light>(true))
+                    if (!leave.Contains(light.transform)) effects.Add(light.transform);
                 foreach (var group in tr.GetComponentsInChildren<LODGroup>(true))
                 {
                     if (!group.enabled) continue;
@@ -214,13 +261,26 @@ namespace LoadoutCamera
                 }
                 foreach (var r in tr.GetComponentsInChildren<Renderer>(true))
                 {
-                    if (leave.Contains(r)) continue;
+                    if (leave.Contains(r.transform)) continue;
+                    if (r is ParticleSystemRenderer)
+                    {
+                        // The Q-4D wing lights use particles without a Light.
+                        var mat = r.sharedMaterial;
+                        if ((mat && mat.name.StartsWith("lights_", StringComparison.OrdinalIgnoreCase)) ||
+                            r.name.IndexOf("light", StringComparison.OrdinalIgnoreCase) >= 0)
+                            effects.Add(r.transform);
+                        continue;
+                    }
                     var skin = r as SkinnedMeshRenderer;
                     var filter = r is MeshRenderer ? r.GetComponent<MeshFilter>() : null;
                     if (!skin && !filter) continue;
                     surfaces.Add(new Surface { source=r, skin=skin, filter=filter });
                 }
             }
+            // A lamp may also contain a child spotlight. Apply the offset once.
+            effects.RemoveWhere(t => !IsLampBranch(t));
+            foreach (var t in effects)
+                if (!HasAncestor(t, effects)) lamps.Add(new Lamp { anchor = t, local = t.localPosition });
             foreach (var s in surfaces) s.skip = lods.Contains(s.source) && !high.Contains(s.source);
             if (block == null) { block = new MaterialPropertyBlock(); indexedBlock = new MaterialPropertyBlock(); }
             rebuild = false;
@@ -279,6 +339,12 @@ namespace LoadoutCamera
             {
                 RestoreVisible();
                 if (rebuild || Time.frameCount == refreshFrame) Gather();
+                var offset = Vector3.up * liftHeight;
+                foreach (var lamp in lamps)
+                {
+                    var t = lamp.anchor;
+                    if (t && t.parent) t.position = t.parent.TransformPoint(lamp.local) + offset;
+                }
                 for (int i=0;i<surfaces.Count;i++)
                 {
                     var s = surfaces[i];

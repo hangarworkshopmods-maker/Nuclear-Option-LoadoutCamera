@@ -1,4 +1,4 @@
-Loadout Camera 1.3.0 for Nuclear Option
+Loadout Camera 1.3.1 for Nuclear Option
 ======================================
 
 Inspect weapons, pylons and landing gear from any angle in the loadout menu.
@@ -17,7 +17,7 @@ Installation
    folder next to NuclearOption.exe. The DLL will be installed at
    BepInEx\plugins\LoadoutCamera\LoadoutCamera.dll
 3. Start the game and open the aircraft loadout menu.
-4. To check the version, look for Loading [Loadout Camera 1.3.0] in
+4. To check the version, look for Loading [Loadout Camera 1.3.1] in
    BepInEx\LogOutput.log.
 
 Lift aircraft
@@ -26,6 +26,7 @@ Turn on Lift aircraft above Value and Payload. Hold the right mouse button
 over the preview and drag up to move underneath the aircraft. You can look
 straight up at the belly or straight down at the wings. Only the visual
 preview rises. The aircraft's physics stay on the ground.
+Mounted radars, navigation lights and landing lights follow the preview.
 Turn the switch off to lower the preview. Switching aircraft resets lift
 and zoom.
 
