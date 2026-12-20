@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $plugin = 'LoadoutCamera'
-$version = '1.2.1'
+$version = '1.3.0'
 $game = (Resolve-Path -LiteralPath $GamePath).Path
 $managed = Join-Path $game 'NuclearOption_Data\Managed'
 $core = Join-Path $game 'BepInEx\core'
@@ -22,7 +22,7 @@ $entryName = "BepInEx/plugins/$plugin/$plugin.dll"
 # Compile against the player's local installation. Never copy those assemblies.
 $assemblies = @(
     'mscorlib', 'System', 'System.Core', 'netstandard', 'Assembly-CSharp',
-    'Mirage', 'UnityEngine', 'UnityEngine.CoreModule', 'UnityEngine.UI',
+    'Mirage', 'UnityEngine', 'UnityEngine.CoreModule', 'UnityEngine.UI', 'Unity.TextMeshPro',
     'UnityEngine.UIModule', 'UnityEngine.UIElementsModule', 'UnityEngine.TextRenderingModule', 'UnityEngine.InputLegacyModule'
 )
 $refs = @($assemblies | ForEach-Object { Join-Path $managed "$_.dll" })
