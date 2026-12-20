@@ -1,4 +1,4 @@
-Loadout Camera 1.3.2 for Nuclear Option
+Loadout Camera 1.4.0 for Nuclear Option
 ======================================
 
 Inspect weapons, pylons and landing gear from any angle in the loadout menu.
@@ -14,18 +14,26 @@ Installation
 2. Place LoadoutCamera.dll in BepInEx\plugins. If updating, replace the
    existing DLL in its current location. Keep only one copy under plugins.
 3. Start the game and open the aircraft loadout menu.
-4. To check the version, look for Loading [Loadout Camera 1.3.2] in
+4. To check the version, look for Loading [Loadout Camera 1.4.0] in
    BepInEx\LogOutput.log.
 
-Lift aircraft
+Lift Aircraft
 -------------
-Turn on Lift aircraft above Value and Payload. Hold the right mouse button
+Turn on Lift Aircraft above Value and Payload. Hold the right mouse button
 over the preview and drag up to move underneath the aircraft. You can look
 straight up at the belly or straight down at the wings. Only the visual
 preview rises. The aircraft's physics stay on the ground.
 Mounted radars, navigation lights and landing lights follow the preview.
-Turn the switch off to lower the preview. Switching aircraft resets lift
-and zoom.
+Turn the switch off to lower the preview. Switching aircraft resets lift,
+Flight Mode and zoom.
+
+Flight Mode
+-----------
+While lifted, click Flight Mode to close the canopy, retract the flaps
+and fold the landing gear. Click again to reverse the animation. The
+gear doors open before the wheels extend. Lowering the aircraft turns
+Flight Mode off automatically. Custom aircraft animations may vary.
+Snap to Pylon and Show pylon labels are separate UI Plus features.
 
 Controls
 --------
@@ -41,5 +49,6 @@ LoadoutCamera subfolder.
 
 AI assistance disclosure
 ------------------------
-OpenAI Codex generated the C# plugin code, including the lift switch, visual
-preview and camera controls, and helped write the documentation.
+OpenAI Codex generated the C# plugin code, including the Flight Mode
+animation, visual preview and camera controls, and helped write the
+documentation.

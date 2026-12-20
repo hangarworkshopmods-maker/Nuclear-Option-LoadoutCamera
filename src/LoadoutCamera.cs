@@ -11,7 +11,7 @@ using UnityEngine.UI;
 
 namespace LoadoutCamera
 {
-    [BepInPlugin(Id, "Loadout Camera", "1.3.2")]
+    [BepInPlugin(Id, "Loadout Camera", "1.4.0")]
     [DefaultExecutionOrder(31000)]
     public sealed class Plugin : BaseUnityPlugin
     {
@@ -31,10 +31,8 @@ namespace LoadoutCamera
         private static LoadoutSelector selector;
         private static Transform[] previewNodes;
         private static RectTransform liftControl;
-        private static RectTransform liftHandle;
-        private static TMP_Text liftStatus;
-        private static Image liftTrack;
-        private static bool raised, rebuild;
+        private static RectTransform flightControl;
+        private static bool raised, rebuild, flight;
         private static float liftProgress, liftHeight;
         private static int viewFrame = -1;
         private static Camera sceneCamera;
@@ -55,7 +53,7 @@ namespace LoadoutCamera
                     prefix: new HarmonyMethod(typeof(Plugin), "ClearPreview"));
                 patches.Patch(AccessTools.Method(typeof(AircraftSelectionMenu), "SpawnPreview"),
                     postfix: new HarmonyMethod(typeof(Plugin), "BindPreview"));
-                Logger.LogInfo("Loadout camera ready (right-drag, scroll, Lift aircraft).");
+                Logger.LogInfo("Loadout Camera ready (right-drag, scroll, Lift Aircraft, Flight Mode).");
             }
             catch (Exception ex)
             {
@@ -98,6 +96,13 @@ namespace LoadoutCamera
                 liftControl.gameObject.SetActive(false);
                 UnityEngine.Object.Destroy(liftControl.gameObject);
             }
+            if (flightControl)
+            {
+                flightControl.gameObject.SetActive(false);
+                UnityEngine.Object.Destroy(flightControl.gameObject);
+            }
+            flightControl = null;
+            flight = false;
             liftControl = null;
             selector = null;
             aircraft = null;
@@ -138,6 +143,7 @@ namespace LoadoutCamera
             public SkinnedMeshRenderer skin;
             public Mesh baked;
             public bool skip;
+            public FlightPose pose;
             public MeshRenderer copy;
             public MeshFilter geometry;
             public Material[] assigned;
@@ -184,6 +190,11 @@ namespace LoadoutCamera
             foreach (var lamp in lamps)
                 if (lamp.anchor) lamp.anchor.localPosition = lamp.local;
             lamps.Clear();
+            foreach (var light in landingLights) if (light) light.SetActive(true);
+            landingLights.Clear();
+            poses.Clear();
+            tracks.Clear();
+            linkages.Clear();
             surfaces.Clear();
             materials.Clear();
         }
@@ -191,6 +202,8 @@ namespace LoadoutCamera
         private static void ReleaseGraphics()
         {
             drawing = false;
+            clocks.Clear();
+            moving = false;
             DropCache();
         }
 
@@ -213,6 +226,386 @@ namespace LoadoutCamera
             for (var p = node.parent; p; p = p.parent)
                 if (set.Contains(p)) return true;
             return false;
+        }
+
+        // Each component has its own reversible clock. Loadout changes rebuild
+        // the renderers, but don't rewind a half-folded leg or a closing canopy.
+        private sealed class Motion
+        {
+            public float seconds, travel, doors, returnRate;
+            public float Fraction { get { return Mathf.Clamp01(seconds / travel); } }
+            public float DoorClosure { get { return Mathf.Clamp01(seconds - travel); } }
+        }
+
+        private static readonly Dictionary<Component,Motion> clocks = new Dictionary<Component,Motion>();
+        private static readonly List<Action> tracks = new List<Action>();
+        private static readonly List<Action> linkages = new List<Action>();
+        private static bool moving;
+        private static int motionFrame = -1;
+
+        private static Motion Clock(Component part, float travel, float doors = 0f, float returnRate = 1f)
+        {
+            Motion m;
+            if (!clocks.TryGetValue(part, out m)) clocks[part] = m = new Motion();
+            m.travel = Mathf.Max(.01f, travel);
+            m.doors = doors;
+            m.returnRate = returnRate;
+            return m;
+        }
+
+        private static void AdvanceFlight()
+        {
+            if (!moving || motionFrame == Time.frameCount) return;
+            motionFrame = Time.frameCount;
+            bool active = flight;
+            float dt = Mathf.Min(.1f, Time.unscaledDeltaTime);
+            foreach (var m in clocks.Values)
+            {
+                float rate = flight ? 1f : m.returnRate * (raised ? 1f : 4f);
+                m.seconds = Mathf.MoveTowards(m.seconds, flight ? m.travel + m.doors : 0f, dt * rate);
+                active |= m.seconds > 0f;
+            }
+            if (!active)
+            {
+                moving = false;
+                rebuild = true;
+                clocks.Clear();
+            }
+        }
+
+        // A pose maps the source pivot to a different position and orientation
+        // in the lifted model. Never drive the live gear, joints or flight inputs.
+        private sealed class FlightPose
+        {
+            public Transform pivot;
+            public FlightPose parent;
+            public Vector3? localPosition;
+            public Quaternion? localRotation;
+            public Quaternion? worldRotation;
+            public Vector3? worldPosition;
+            public bool stowed;
+            public int frame = -1;
+            public Quaternion rotation;
+            public Vector3 translation;
+
+            public void Update()
+            {
+                if (frame == Time.frameCount) return;
+                frame = Time.frameCount;
+                var basis = pivot.parent;
+                var target = localPosition.HasValue && basis ? basis.TransformPoint(localPosition.Value) : pivot.position;
+                var orientation = localRotation.HasValue && basis ? basis.rotation * localRotation.Value : pivot.rotation;
+                if (parent != null)
+                {
+                    parent.Update();
+                    target = parent.rotation * target + parent.translation;
+                    orientation = parent.rotation * orientation;
+                }
+                rotation = (worldRotation ?? orientation) * Quaternion.Inverse(pivot.rotation);
+                translation = (worldPosition ?? target) - rotation * pivot.position;
+            }
+        }
+
+        private static readonly Dictionary<Transform,FlightPose> poses = new Dictionary<Transform,FlightPose>();
+        private static readonly List<GameObject> landingLights = new List<GameObject>();
+
+        private static FlightPose PoseFor(Transform t)
+        {
+            FlightPose result;
+            for (; t; t = t.parent)
+                if (poses.TryGetValue(t, out result)) return result;
+            return null;
+        }
+
+        private static FlightPose Pose(Transform t)
+        {
+            FlightPose result;
+            if (!poses.TryGetValue(t, out result)) poses[t] = result = new FlightPose { pivot = t };
+            return result;
+        }
+
+        private static void Retract(Transform t, Motion m, Quaternion? rotation, Vector3? position = null)
+        {
+            if (!t || !t.parent) return;
+            var pose = Pose(t);
+            tracks.Add(() => {
+                if (!t) return;
+                if (rotation.HasValue) pose.localRotation = Quaternion.Slerp(t.localRotation, rotation.Value, m.Fraction);
+                if (position.HasValue) pose.localPosition = Vector3.Lerp(t.localPosition, position.Value, m.Fraction);
+            });
+        }
+
+        // These are serialized model settings, looked up once per preview rebuild.
+        private static T Read<T>(object instance, string name)
+        {
+            if (instance == null) return default(T);
+            var f = instance.GetType().GetField(name, System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            if (f == null) return default(T);
+            var value = f.GetValue(instance);
+            return value is T ? (T)value : default(T);
+        }
+
+        // Project a point through its moving ancestors. In particular a stay
+        // can be attached to a moving leg while its far pin stays on the airframe.
+        private static Vector3 Point(Transform t, out Quaternion delta, bool parentOnly = false)
+        {
+            var p = PoseFor(parentOnly ? t.parent : t);
+            if (p == null) { delta = Quaternion.identity; return t.position; }
+            p.Update();
+            delta = p.rotation;
+            return delta * t.position + p.translation;
+        }
+
+        private static void FollowPin(Transform arm, Transform pin)
+        {
+            var pose = Pose(arm);
+            linkages.Add(() => {
+                if (!arm || !pin) return;
+                Quaternion unused;
+                var direction = Point(pin, out unused) - Point(arm, out unused, true);
+                if (direction.sqrMagnitude > .000001f)
+                    pose.worldRotation = Quaternion.LookRotation(direction, Vector3.up);
+            });
+        }
+
+        // The two torque links must meet at one elbow as the oleo unloads.
+        // Keep their original bend direction and clamp roundoff at full extension.
+        private static void TorqueLinks(object joint)
+        {
+            var first = Read<Transform>(joint, "hinge1");
+            var second = Read<Transform>(joint, "hinge2");
+            float a = Read<float>(joint, "a"), b = Read<float>(joint, "b");
+            if (!first || !second || a <= 0f || b <= 0f) return;
+            var p = Pose(first);
+            var q = Pose(second);
+            linkages.Add(() => {
+                if (!first || !second) return;
+                Quaternion r1, r2;
+                var x = Point(first, out r1, true);
+                var y = Point(second, out r2, true);
+                float span = Vector3.Distance(x, y);
+                if (span < .0001f) return;
+                var axis = (y - x) / span;
+                float along = (span * span + a * a - b * b) / (2f * span);
+                var bend = Vector3.ProjectOnPlane(r1 * first.forward, axis).normalized;
+                var elbow = x + axis * along + bend * Mathf.Sqrt(Mathf.Max(0f, a * a - along * along));
+                p.worldRotation = Quaternion.FromToRotation(r1 * first.forward, elbow - x) * r1 * first.rotation;
+                q.worldRotation = Quaternion.FromToRotation(r2 * second.forward, elbow - y) * r2 * second.rotation;
+            });
+        }
+
+        private static void GearPose(LandingGear gear)
+        {
+            var hinge = Read<Transform>(gear, "gearHinge");
+            float angle = Read<float>(gear, "foldDegrees");
+            float speed = Mathf.Abs(Read<float>(gear, "foldSpeed"));
+            var travel = Read<Vector3>(gear, "hingeFoldMotion");
+            if (!hinge || (Mathf.Abs(angle) < .001f && travel.sqrMagnitude < .000001f)) return;
+            var doors = Read<System.Collections.IList>(gear, "gearDoors");
+            float duration = speed > .001f && Mathf.Abs(angle) > .001f ? Mathf.Abs(angle) / speed : 3f;
+            var m = Clock(gear, duration, doors != null && doors.Count > 0 ? 1f : 0f);
+            var basePos = Read<Vector3>(gear, "hingeBasePos");
+            var baseAngles = Read<Vector3>(gear, "hingeBaseAngles");
+            var leg = Pose(hinge);
+            tracks.Add(() => {
+                leg.localRotation = Quaternion.Euler(baseAngles + Vector3.right * (angle * m.Fraction));
+                leg.localPosition = basePos + travel * m.Fraction;
+            });
+            var strut = Read<Transform>(gear, "strutRotationTransform");
+            float turn = Read<float>(gear, "strutRotation");
+            if (strut && strut != hinge)
+            {
+                var swivel = Pose(strut);
+                tracks.Add(() => swivel.localRotation = Quaternion.AngleAxis(turn * m.Fraction, Vector3.up));
+            }
+            var stop = Read<GameObject>(gear, "bumpStop");
+            var wheel = Read<GameObject>(gear, "unsprung");
+            if (stop && wheel && wheel.transform.parent && wheel.transform != hinge)
+            {
+                var axle = wheel.transform;
+                var suspension = Pose(axle);
+                float stroke = Read<float>(gear, "suspensionTravel");
+                float drop = stroke - Read<float>(gear, "wheelRadius");
+                tracks.Add(() => {
+                    if (!axle || !axle.parent || !stop) return;
+                    var extended = stop.transform.position - stop.transform.up * drop;
+                    if ((extended - axle.position).sqrMagnitude <= stroke * stroke)
+                        suspension.localPosition = axle.parent.InverseTransformPoint(
+                            Vector3.Lerp(axle.position, extended, Mathf.SmoothStep(0f, 1f, m.seconds / .35f)));
+                });
+            }
+            var parts = Read<Array>(gear, "movingParts");
+            if (parts != null)
+                foreach (var part in parts)
+                {
+                    var arm = Read<Transform>(part, "transform");
+                    if (!arm) continue;
+                    var pin = Read<Transform>(part, "target");
+                    var angles = Read<Vector3>(part, "foldAngles");
+                    if (angles != Vector3.zero)
+                    {
+                        var p = Pose(arm);
+                        tracks.Add(() => p.localRotation = Quaternion.Euler(angles * m.Fraction));
+                    }
+                    else if (pin) FollowPin(arm, pin);
+                }
+            var joints = Read<Array>(gear, "joints");
+            if (joints != null) foreach (var joint in joints) TorqueLinks(joint);
+            if (doors == null) return;
+            foreach (var door in doors)
+            {
+                var leaf = Read<Transform>(door, "transform");
+                if (!leaf) continue;
+                var p = Pose(leaf);
+                var open = Read<Vector3>(door, "openAngle");
+                var closed = Read<Vector3>(door, "closedAngle");
+                tracks.Add(() => p.localRotation = Quaternion.Euler(Vector3.Lerp(open, closed, m.DoorClosure)));
+            }
+        }
+
+        private static void CollectFlightPoses(Transform root)
+        {
+            foreach (var gear in root.GetComponentsInChildren<LandingGear>(true)) GearPose(gear);
+            foreach (var canopy in root.GetComponentsInChildren<Canopy>(true))
+            {
+                var hinges = Read<Array>(canopy, "canopyHinges");
+                if (hinges == null) continue;
+                float speed = Read<float>(canopy, "openSpeed");
+                var m = Clock(canopy, speed > 0f ? 3f / speed : 3f, 0f, 3f);
+                foreach (var h in hinges) Retract(Read<Transform>(h, "transform"), m, Quaternion.identity);
+            }
+            foreach (var device in root.GetComponentsInChildren<HighLiftDevice>(true))
+            {
+                var parts = Read<Array>(device, "movingParts");
+                if (parts == null) continue;
+                var m = Clock(device, 1f);
+                foreach (var part in parts)
+                {
+                    bool rotate = Read<bool>(part, "rotate"), move = Read<bool>(part, "move");
+                    if (!move && !rotate) continue;
+                    Retract(Read<Transform>(part, "transform"), m,
+                        rotate ? (Quaternion?)Quaternion.Euler(Read<Vector3>(part, "anglesRetracted")) : null,
+                        move ? (Vector3?)Read<Vector3>(part, "positionRetracted") : null);
+                }
+            }
+            foreach (var brake in root.GetComponentsInChildren<Airbrake>(true))
+            {
+                var pivots = Read<Transform[]>(brake, "transforms");
+                var closed = Read<Vector3[]>(brake, "baseAngles");
+                if (pivots == null || closed == null) continue;
+                var m = Clock(brake, 1f);
+                for (int i = 0; i < Mathf.Min(pivots.Length, closed.Length); i++)
+                    Retract(pivots[i], m, Quaternion.Euler(closed[i]));
+            }
+            foreach (var door in root.GetComponentsInChildren<BayDoor>(true))
+            {
+                var angles = Read<Vector3>(door, "baseAngle");
+                float speed = Read<float>(door, "closeSpeed");
+                Retract(door.transform, Clock(door, speed > 0f ? 1f / speed : 1f), Quaternion.Euler(angles.x, angles.y, 0));
+            }
+        }
+
+        // Some replacement models render the linkage outside the stock hinge
+        // hierarchy. Use their visual pivots only. No aircraft plugin is required.
+        private static void SwingGroup(Transform[] parts, Transform pivot, Motion m, float start, float stop)
+        {
+            if (!pivot) return;
+            foreach (var t in parts)
+            {
+                if (!t) continue;
+                var p = Pose(t);
+                tracks.Add(() => {
+                    if (!pivot || !t || !aircraft) return;
+                    float progress = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(start, stop, m.Fraction));
+                    var arc = Quaternion.AngleAxis(-90f * progress, aircraft.transform.right);
+                    p.worldPosition = pivot.position + arc * (t.position - pivot.position);
+                    p.worldRotation = arc * t.rotation;
+                    p.stowed = progress >= 1f;
+                });
+            }
+        }
+
+        private static void CollectCustomRig()
+        {
+            foreach (var rig in aircraft.GetComponents<MonoBehaviour>())
+            {
+                if (!rig || rig.GetType().Name != "Surfaces") continue;
+                var nose = Read<Transform[]>(rig, "noseRig");
+                var leaves = Read<Transform[]>(rig, "leaves");
+                var shut = Read<Quaternion[]>(rig, "shut");
+                var legs = Read<LandingGear[]>(rig, "struts");
+                if (nose == null || nose.Length != 11 || leaves == null || shut == null ||
+                    legs == null || legs.Length < 3 || !legs[0] || !legs[1] || !legs[2]) continue;
+                var front = Clock(legs[0], 3f);
+                SwingGroup(new[] { nose[0], nose[1], nose[2], nose[3], nose[4], nose[5], nose[8], nose[9], nose[10] },
+                    nose[0], front, .18f, .78f);
+                for (int i = 6; i <= 7; i++)
+                {
+                    if (!nose[i]) continue;
+                    bool forward = i == 7;
+                    var leaf = nose[i];
+                    var p = Pose(leaf);
+                    tracks.Add(() => {
+                        if (!leaf || !aircraft) return;
+                        var closed = aircraft.transform.rotation;
+                        var f = front.Fraction;
+                        var open = Mathf.SmoothStep(0f, 1f, f / .17f) * Mathf.SmoothStep(0f, 1f, (1f - f) / .2f);
+                        p.worldRotation = forward ? closed * Quaternion.AngleAxis(-106f * open, Vector3.forward)
+                            : Quaternion.Slerp(leaf.rotation, closed, Mathf.SmoothStep(0f, 1f, f));
+                    });
+                }
+                var barrels = Read<Transform[]>(rig, "barrels");
+                if (barrels != null && barrels.Length == 2)
+                    for (int side = 0; side < 2; side++)
+                    {
+                        var parts = new List<Transform>();
+                        foreach (var name in new[] { "barrels", "sliders", "stubs", "stays", "rods", "shoes" })
+                        {
+                            var pair = Read<Transform[]>(rig, name);
+                            if (pair != null && pair.Length > side) parts.Add(pair[side]);
+                        }
+                        SwingGroup(parts.ToArray(), barrels[side], Clock(legs[side+1], 3f), .22f, .79f);
+                    }
+                for (int i = 0; i < Mathf.Min(leaves.Length, shut.Length); i++)
+                {
+                    if (!leaves[i]) continue;
+                    var m = clocks[legs[i < 2 ? 0 : 1 + i % 2]];
+                    var p = Pose(leaves[i]);
+                    var zero = shut[i];
+                    float angle = (i % 2 == 0 ? -1 : 1) * (i < 2 ? 83f : i < 4 ? -87f : i < 6 ? 95f : -94f);
+                    bool split = i >= 4 && leaves.Length >= 8;
+                    tracks.Add(() => {
+                        float f = m.Fraction;
+                        float opening = Mathf.SmoothStep(0f, 1f, (1f - f) / .2f);
+                        if (split) opening *= Mathf.SmoothStep(0f, 1f, f / .2f);
+                        p.localRotation = zero * Quaternion.AngleAxis(angle * opening, Vector3.forward);
+                    });
+                }
+                var hinges = Read<Transform[]>(rig, "hinges");
+                var rest = Read<Quaternion[]>(rig, "start");
+                var controls = Clock(rig, 1f);
+                if (hinges != null && rest != null)
+                    foreach (int i in new[] { 0, 7, 8 })
+                        if (i < hinges.Length && i < rest.Length) Retract(hinges[i], controls, rest[i]);
+                foreach (var name in new[] { "brakeBarrel", "brakeRod" })
+                {
+                    var rod = Read<Transform>(rig, name);
+                    if (!rod) continue;
+                    var p = Pose(rod);
+                    tracks.Add(() => p.stowed = controls.Fraction >= 1f);
+                }
+            }
+        }
+
+        private static bool IsLandingLight(Transform t)
+        {
+            if (PoseFor(t) != null) return true;
+            var ps = t.GetComponent<ParticleSystemRenderer>();
+            if (ps && ps.sharedMaterial && ps.sharedMaterial.name.StartsWith("lights_runway", StringComparison.OrdinalIgnoreCase)) return true;
+            string name = t.name;
+            return name.IndexOf("gearlight", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("landinglight", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static void Gather()
@@ -249,6 +642,7 @@ namespace LoadoutCamera
             foreach (var tr in roots)
             {
                 if (HasAncestor(tr, roots) || leave.Contains(tr)) continue;
+                if (moving) CollectFlightPoses(tr);
                 foreach (var light in tr.GetComponentsInChildren<Light>(true))
                     if (!leave.Contains(light.transform)) effects.Add(light.transform);
                 foreach (var group in tr.GetComponentsInChildren<LODGroup>(true))
@@ -277,11 +671,33 @@ namespace LoadoutCamera
                     surfaces.Add(new Surface { source=r, skin=skin, filter=filter });
                 }
             }
+            if (moving)
+            {
+                CollectCustomRig();
+                foreach (var pair in poses) pair.Value.parent = PoseFor(pair.Key.parent);
+            }
             // A lamp may also contain a child spotlight. Apply the offset once.
             effects.RemoveWhere(t => !IsLampBranch(t));
             foreach (var t in effects)
-                if (!HasAncestor(t, effects)) lamps.Add(new Lamp { anchor = t, local = t.localPosition });
-            foreach (var s in surfaces) s.skip = lods.Contains(s.source) && !high.Contains(s.source);
+            {
+                if (HasAncestor(t, effects)) continue;
+                if (moving && IsLandingLight(t))
+                {
+                    if (t.gameObject.activeSelf)
+                    {
+                        landingLights.Add(t.gameObject);
+                        t.gameObject.SetActive(false);
+                    }
+                    continue;
+                }
+                lamps.Add(new Lamp { anchor = t, local = t.localPosition });
+            }
+            foreach (var s in surfaces)
+            {
+                s.skip = lods.Contains(s.source) && !high.Contains(s.source);
+                if (!moving || s.skip) continue;
+                s.pose = PoseFor(s.source.transform);
+            }
             if (block == null) { block = new MaterialPropertyBlock(); indexedBlock = new MaterialPropertyBlock(); }
             rebuild = false;
         }
@@ -308,7 +724,15 @@ namespace LoadoutCamera
             if (s.geometry.sharedMesh != mesh) s.geometry.sharedMesh = mesh;
             var src = r.transform;
             var dest = s.copy.transform;
-            dest.SetPositionAndRotation(src.position+Vector3.up*liftHeight,src.rotation);
+            var position = src.position;
+            var orientation = src.rotation;
+            if (s.pose != null)
+            {
+                s.pose.Update();
+                position = s.pose.rotation * position + s.pose.translation;
+                orientation = s.pose.rotation * orientation;
+            }
+            dest.SetPositionAndRotation(position + Vector3.up * liftHeight, orientation);
             // BakeMesh(false) already includes the rig scale in its vertex
             // positions. Reapplying lossyScale enlarges the CI-22 main gear
             // by 108x. Static mesh filters still need their transform scale.
@@ -342,6 +766,8 @@ namespace LoadoutCamera
             {
                 RestoreVisible();
                 if (rebuild || Time.frameCount == refreshFrame) Gather();
+                foreach (var sample in tracks) sample();
+                foreach (var solve in linkages) solve();
                 var offset = Vector3.up * liftHeight;
                 foreach (var lamp in lamps)
                 {
@@ -360,6 +786,11 @@ namespace LoadoutCamera
                     hidden.Add(r);
                     r.forceRenderingOff = true;
                     if (s.skip) continue;
+                    if (s.pose != null && s.pose.stowed)
+                    {
+                        if (s.copy) s.copy.enabled = false;
+                        continue;
+                    }
                     Mesh mesh;
                     if (s.skin)
                     {
@@ -376,7 +807,7 @@ namespace LoadoutCamera
             catch (Exception ex)
             {
                 ReleaseGraphics();
-                raised = false;
+                raised = flight = false;
                 liftProgress = liftHeight = 0f;
                 if (liftControl) UpdateSwitch();
                 Debug.LogWarning("[Loadout Camera] Lift disabled: " + ex);
@@ -435,12 +866,20 @@ namespace LoadoutCamera
             Transform panel = sample.transform;
             while (panel && panel.name != "RightPanel") panel = panel.parent;
             if (!panel) return;
+            liftControl = CreateSwitch(panel, sample, "LoadoutCameraLift", "Lift Aircraft", ToggleLift);
+            flightControl = CreateSwitch(panel, sample, "LoadoutCameraFlight", "Flight Mode", ToggleFlight);
+            UpdateSwitch();
+        }
+
+        private static RectTransform CreateSwitch(Transform panel, TMP_Text sample, string name, string caption,
+            UnityEngine.Events.UnityAction action)
+        {
             var end = new Vector2(1f,0f);
-            liftControl = Box(panel,"LoadoutCameraLift",Vector2.up,Vector2.one,5,4,-5,42);
-            liftControl.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
-            Paint(liftControl,new Color32(129,149,150,189)).raycastTarget = true;
-            var face = Paint(Box(liftControl,"Face",Vector2.zero,Vector2.one,1,1,-1,-1),new Color32(24,30,31,237));
-            var button = liftControl.gameObject.AddComponent<Button>();
+            var row = Box(panel,name,Vector2.up,Vector2.one,5,4,-5,42);
+            row.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+            Paint(row,new Color32(129,149,150,189)).raycastTarget = true;
+            var face = Paint(Box(row,"Face",Vector2.zero,Vector2.one,1,1,-1,-1),new Color32(24,30,31,237));
+            var button = row.gameObject.AddComponent<Button>();
             button.targetGraphic = face;
             var colors = button.colors;
             colors.highlightedColor = new Color(1.48f,1.63f,1.55f);
@@ -450,39 +889,69 @@ namespace LoadoutCamera
             var nav = button.navigation;
             nav.mode = Navigation.Mode.None;
             button.navigation = nav;
-            Label(Box(liftControl,"Caption",Vector2.zero,Vector2.one,10,0,-103,0),sample,"Lift aircraft",TextAlignmentOptions.MidlineLeft);
-            liftStatus = Label(Box(liftControl,"State",end,Vector2.one,-110,0,-64,0),sample,"",TextAlignmentOptions.MidlineRight);
-            liftTrack = Paint(Box(liftControl,"Track",end,Vector2.one,-53,9,-11,-9),green);
-            liftHandle = Box(liftTrack.transform,"Handle",Vector2.zero,Vector2.up,0,3,14,-3);
-            Paint(liftHandle,white);
-            button.onClick.AddListener(ToggleLift);
-            UpdateSwitch();
-            PositionSwitch();
+            Label(Box(row,"Caption",Vector2.zero,Vector2.one,10,0,-103,0),sample,caption,TextAlignmentOptions.MidlineLeft);
+            Label(Box(row,"State",end,Vector2.one,-110,0,-64,0),sample,"",TextAlignmentOptions.MidlineRight);
+            var track = Paint(Box(row,"Track",end,Vector2.one,-53,9,-11,-9),green);
+            Paint(Box(track.transform,"Handle",Vector2.zero,Vector2.up,0,3,14,-3),white);
+            button.onClick.AddListener(action);
+            return row;
+        }
+
+        private static void PositionRow(RectTransform row, float y)
+        {
+            if (row.offsetMin.y == y) return;
+            row.offsetMin = new Vector2(5,y);
+            row.offsetMax = new Vector2(-5,y+38);
         }
 
         private static void PositionSwitch()
         {
-            var other = liftControl.parent.Find("PylonLabelsSwitch");
-            float y = other && other.gameObject.activeSelf ? 46f : 4f;
-            if (liftControl.offsetMin.y == y) return;
-            liftControl.offsetMin = new Vector2(5,y);
-            liftControl.offsetMax = new Vector2(-5,y+38);
+            var panel = liftControl.parent;
+            // UIPlus owns the bottom rows. Keep the two camera controls together.
+            var labels = panel.Find("PylonLabelsSwitch") as RectTransform;
+            var snap = panel.Find("UIPlusSnap") as RectTransform;
+            float y = 4f;
+            if (labels && labels.gameObject.activeSelf) y = Mathf.Max(y, labels.offsetMax.y + 4f);
+            if (snap && snap.gameObject.activeSelf) y = Mathf.Max(y, snap.offsetMax.y + 4f);
+            PositionRow(liftControl, y);
+            if (raised && flightControl) PositionRow(flightControl, y + 42f);
         }
 
         private static void ToggleLift()
         {
             if (!aircraft || aircraft.networked || !menu || !menu.isActiveAndEnabled) return;
             raised = !raised;
-            if (raised) rebuild = true;
+            if (raised && !moving) rebuild = true;
+            flight = false;
             UpdateSwitch();
+        }
+
+        private static void ToggleFlight()
+        {
+            if (!raised || !flightControl || !flightControl.gameObject.activeInHierarchy ||
+                !aircraft || aircraft.networked || !menu || !menu.isActiveAndEnabled) return;
+            flight = !flight;
+            if (flight && !moving) moving = rebuild = true;
+            UpdateSwitch();
+        }
+
+        private static void SetState(RectTransform row, bool on)
+        {
+            var status = row.Find("State").GetComponent<TMP_Text>();
+            var track = row.Find("Track").GetComponent<Image>();
+            status.text = on ? "ON" : "OFF";
+            status.color = on ? green : white;
+            track.color = on ? new Color32(48,148,80,255) : new Color32(79,92,98,255);
+            ((RectTransform)track.transform.Find("Handle")).anchoredPosition = new Vector2(on ? 32 : 10,0);
         }
 
         private static void UpdateSwitch()
         {
-            liftStatus.text = raised ? "ON" : "OFF";
-            liftStatus.color = raised ? green : white;
-            liftTrack.color = raised ? new Color32(48,148,80,255) : new Color32(79,92,98,255);
-            liftHandle.anchoredPosition = new Vector2(raised ? 32 : 10,0);
+            SetState(liftControl, raised);
+            if (!flightControl) return;
+            flightControl.gameObject.SetActive(raised);
+            SetState(flightControl, flight);
+            PositionSwitch();
         }
 
         // Check the start of a drag and each wheel event. An active drag may cross a control.
@@ -593,8 +1062,16 @@ namespace LoadoutCamera
             if (flat.sqrMagnitude < 0.5f) return;
             viewFrame = Time.frameCount;
             sceneCamera = __0.mainCamera;
-            if (!sceneCamera || !aircraft || aircraft.networked) raised = false;
-            liftProgress = Mathf.MoveTowards(liftProgress, raised ? 1f : 0f, 2.5f * Time.unscaledDeltaTime);
+            if ((!sceneCamera || !aircraft || aircraft.networked) && raised)
+            {
+                raised = flight = false;
+                rebuild = true;
+                if (liftControl) UpdateSwitch();
+            }
+            AdvanceFlight();
+            // Return to the parked pose before the raised preview descends.
+            if (raised || !moving)
+                liftProgress = Mathf.MoveTowards(liftProgress, raised ? 1f : 0f, 2.5f * Time.unscaledDeltaTime);
             float blend = Mathf.SmoothStep(0f,1f,liftProgress);
             // Leave room beneath even at maximum zoom-out. During descent, pitch
             // returns to level before the camera can pass below the ground.
@@ -602,6 +1079,7 @@ namespace LoadoutCamera
             if (liftHeight > 0f && !drawing)
             {
                 drawing = rebuild = true;
+                moving = flight;
             }
             else if (liftHeight <= 0f && drawing) ReleaseGraphics();
             // Scale the model-specific radius without changing the map camera's zoom or FOV.
