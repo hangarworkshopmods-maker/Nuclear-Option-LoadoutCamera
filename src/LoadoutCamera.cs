@@ -11,7 +11,7 @@ using UnityEngine.UI;
 
 namespace LoadoutCamera
 {
-    [BepInPlugin(Id, "Loadout Camera", "1.4.0")]
+    [BepInPlugin(Id, "Loadout Camera", "1.5.0")]
     [DefaultExecutionOrder(31000)]
     public sealed class Plugin : BaseUnityPlugin
     {
@@ -32,6 +32,8 @@ namespace LoadoutCamera
         private static Transform[] previewNodes;
         private static RectTransform liftControl;
         private static RectTransform flightControl;
+        private static RectTransform bayControl;
+        private static bool baysOpen, baysOnly;
         private static bool raised, rebuild, flight;
         private static float liftProgress, liftHeight;
         private static int viewFrame = -1;
@@ -53,7 +55,7 @@ namespace LoadoutCamera
                     prefix: new HarmonyMethod(typeof(Plugin), "ClearPreview"));
                 patches.Patch(AccessTools.Method(typeof(AircraftSelectionMenu), "SpawnPreview"),
                     postfix: new HarmonyMethod(typeof(Plugin), "BindPreview"));
-                Logger.LogInfo("Loadout Camera ready (right-drag, scroll, Lift Aircraft, Flight Mode).");
+                Logger.LogInfo("Loadout Camera ready (right-drag, scroll, Lift Aircraft, Flight Mode, Open Weapon Bays).");
             }
             catch (Exception ex)
             {
@@ -101,6 +103,14 @@ namespace LoadoutCamera
                 flightControl.gameObject.SetActive(false);
                 UnityEngine.Object.Destroy(flightControl.gameObject);
             }
+            if (bayControl)
+            {
+                bayControl.gameObject.SetActive(false);
+                UnityEngine.Object.Destroy(bayControl.gameObject);
+            }
+            bayControl = null;
+            baysOpen = baysOnly = false;
+            bayDoors.Clear();
             flightControl = null;
             flight = false;
             liftControl = null;
@@ -130,6 +140,7 @@ namespace LoadoutCamera
             previewNodes = ___aircraftPreview;
             selector = ___loadoutSelector;
             if (selector) selector.onLoadoutChange += Changed;
+            FindWeaponBays();
             if (___loadoutValue) BuildSwitch(___loadoutValue);
         }
 
@@ -464,6 +475,55 @@ namespace LoadoutCamera
             }
         }
 
+        // A bay can span multiple stations and several detached preview bodies.
+        // Follow the hardpoint references, excluding cargo ramps and empty pivots.
+        private sealed class BayHinge
+        {
+            public float angle, openSpeed, closeSpeed, amount;
+            public Vector3 basis;
+        }
+
+        private static readonly Dictionary<BayDoor,BayHinge> bayDoors = new Dictionary<BayDoor,BayHinge>();
+
+        private static void FindWeaponBays()
+        {
+            var weapons = aircraft.weaponManager;
+            if (!weapons || weapons.hardpointSets == null) return;
+            foreach (var set in weapons.hardpointSets)
+            {
+                if (set == null || set.hardpoints == null) continue;
+                foreach (var point in set.hardpoints)
+                {
+                    if (point == null || point.bayDoors == null) continue;
+                    foreach (var door in point.bayDoors)
+                    {
+                        if (!door || door is CargoRamp || bayDoors.ContainsKey(door)) continue;
+                        float angle = Read<float>(door, "hingeAngle");
+                        if (Mathf.Approximately(angle, 0f) || !door.GetComponentInChildren<Renderer>(true)) continue;
+                        float open = Read<float>(door, "openSpeed"), close = Read<float>(door, "closeSpeed");
+                        bayDoors.Add(door, new BayHinge {
+                            basis = Read<Vector3>(door, "baseAngle"), angle = angle,
+                            openSpeed = open > 0f ? open : 2f, closeSpeed = close > 0f ? close : 1f
+                        });
+                    }
+                }
+            }
+        }
+
+        // Bay motion is independent of the gear clocks and survives a loadout rebuild.
+        private static bool AdvanceBays()
+        {
+            bool visible = false;
+            float dt = Mathf.Min(.1f, Time.unscaledDeltaTime);
+            foreach (var hinge in bayDoors.Values)
+            {
+                float rate = baysOpen ? hinge.openSpeed : hinge.closeSpeed;
+                hinge.amount = Mathf.MoveTowards(hinge.amount, baysOpen ? 1f : 0f, dt * rate);
+                visible |= hinge.amount > 0f;
+            }
+            return visible;
+        }
+
         private static void CollectFlightPoses(Transform root)
         {
             foreach (var gear in root.GetComponentsInChildren<LandingGear>(true)) GearPose(gear);
@@ -500,6 +560,7 @@ namespace LoadoutCamera
             }
             foreach (var door in root.GetComponentsInChildren<BayDoor>(true))
             {
+                if (bayDoors.ContainsKey(door)) continue;
                 var angles = Read<Vector3>(door, "baseAngle");
                 float speed = Read<float>(door, "closeSpeed");
                 Retract(door.transform, Clock(door, speed > 0f ? 1f / speed : 1f), Quaternion.Euler(angles.x, angles.y, 0));
@@ -608,12 +669,8 @@ namespace LoadoutCamera
                 name.IndexOf("landinglight", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        private static void Gather()
+        private static void AddLiftRoots(HashSet<Transform> roots)
         {
-            DropCache();
-            display = new GameObject("Loadout Camera (visuals only)");
-            display.hideFlags = HideFlags.HideAndDontSave;
-            var roots = new HashSet<Transform>();
             roots.Add(preview);
             if (previewNodes != null)
                 foreach (var tr in previewNodes) if (tr) roots.Add(tr);
@@ -631,6 +688,27 @@ namespace LoadoutCamera
                         if (mount) roots.Add(mount.transform);
                     }
                 }
+        }
+
+        private static void Gather()
+        {
+            DropCache();
+            display = new GameObject("Loadout Camera (visuals only)");
+            display.hideFlags = HideFlags.HideAndDontSave;
+            var roots = new HashSet<Transform>();
+            // Parked previews need only the door meshes. Never move the original
+            // hinge or trigger the aircraft's weapon, audio or network code.
+            if (!baysOnly) AddLiftRoots(roots);
+            foreach (var pair in bayDoors)
+            {
+                if (!pair.Key) continue;
+                var pivot = pair.Key.transform;
+                roots.Add(pivot);
+                var pose = Pose(pivot);
+                var hinge = pair.Value;
+                tracks.Add(() => pose.localRotation = Quaternion.Euler(
+                    hinge.basis.x, hinge.basis.y, hinge.angle * hinge.amount));
+            }
             var equipment = AccessTools.Field(typeof(Aircraft),"groundEquipment").GetValue(aircraft) as GameObject[];
             var leave = new HashSet<Transform>();
             if (equipment != null)
@@ -671,11 +749,8 @@ namespace LoadoutCamera
                     surfaces.Add(new Surface { source=r, skin=skin, filter=filter });
                 }
             }
-            if (moving)
-            {
-                CollectCustomRig();
-                foreach (var pair in poses) pair.Value.parent = PoseFor(pair.Key.parent);
-            }
+            if (moving) CollectCustomRig();
+            foreach (var pair in poses) pair.Value.parent = PoseFor(pair.Key.parent);
             // A lamp may also contain a child spotlight. Apply the offset once.
             effects.RemoveWhere(t => !IsLampBranch(t));
             foreach (var t in effects)
@@ -695,7 +770,7 @@ namespace LoadoutCamera
             foreach (var s in surfaces)
             {
                 s.skip = lods.Contains(s.source) && !high.Contains(s.source);
-                if (!moving || s.skip) continue;
+                if (poses.Count == 0 || s.skip) continue;
                 s.pose = PoseFor(s.source.transform);
             }
             if (block == null) { block = new MaterialPropertyBlock(); indexedBlock = new MaterialPropertyBlock(); }
@@ -807,7 +882,8 @@ namespace LoadoutCamera
             catch (Exception ex)
             {
                 ReleaseGraphics();
-                raised = flight = false;
+                raised = flight = baysOpen = false;
+                foreach (var hinge in bayDoors.Values) hinge.amount = 0f;
                 liftProgress = liftHeight = 0f;
                 if (liftControl) UpdateSwitch();
                 Debug.LogWarning("[Loadout Camera] Lift disabled: " + ex);
@@ -866,6 +942,8 @@ namespace LoadoutCamera
             Transform panel = sample.transform;
             while (panel && panel.name != "RightPanel") panel = panel.parent;
             if (!panel) return;
+            if (bayDoors.Count != 0)
+                bayControl = CreateSwitch(panel, sample, "LoadoutCameraBays", "Open Weapon Bays", ToggleBays);
             liftControl = CreateSwitch(panel, sample, "LoadoutCameraLift", "Lift Aircraft", ToggleLift);
             flightControl = CreateSwitch(panel, sample, "LoadoutCameraFlight", "Flight Mode", ToggleFlight);
             UpdateSwitch();
@@ -907,14 +985,26 @@ namespace LoadoutCamera
         private static void PositionSwitch()
         {
             var panel = liftControl.parent;
-            // UIPlus owns the bottom rows. Keep the two camera controls together.
+            // UI Plus owns the bottom rows. Stack only the available camera controls above them.
             var labels = panel.Find("PylonLabelsSwitch") as RectTransform;
             var snap = panel.Find("UIPlusSnap") as RectTransform;
             float y = 4f;
             if (labels && labels.gameObject.activeSelf) y = Mathf.Max(y, labels.offsetMax.y + 4f);
             if (snap && snap.gameObject.activeSelf) y = Mathf.Max(y, snap.offsetMax.y + 4f);
+            if (bayControl)
+            {
+                PositionRow(bayControl, y);
+                y += 42f;
+            }
             PositionRow(liftControl, y);
             if (raised && flightControl) PositionRow(flightControl, y + 42f);
+        }
+
+        private static void ToggleBays()
+        {
+            if (!bayControl || !aircraft || aircraft.networked || !menu || !menu.isActiveAndEnabled) return;
+            baysOpen = !baysOpen;
+            UpdateSwitch();
         }
 
         private static void ToggleLift()
@@ -947,6 +1037,7 @@ namespace LoadoutCamera
 
         private static void UpdateSwitch()
         {
+            if (bayControl) SetState(bayControl, baysOpen);
             SetState(liftControl, raised);
             if (!flightControl) return;
             flightControl.gameObject.SetActive(raised);
@@ -1076,12 +1167,18 @@ namespace LoadoutCamera
             // Leave room beneath even at maximum zoom-out. During descent, pitch
             // returns to level before the camera can pass below the ground.
             liftHeight = blend * (Mathf.Max(___viewDistance,___cameraDistance) * 2.1f + 6f);
-            if (liftHeight > 0f && !drawing)
+            bool showBays = AdvanceBays();
+            bool parked = liftHeight <= 0f;
+            if (parked && !showBays)
             {
+                if (drawing) ReleaseGraphics();
+            }
+            else if (!drawing || baysOnly != parked)
+            {
+                baysOnly = parked;
                 drawing = rebuild = true;
                 moving = flight;
             }
-            else if (liftHeight <= 0f && drawing) ReleaseGraphics();
             // Scale the model-specific radius without changing the map camera's zoom or FOV.
             zoom = Mathf.Lerp(zoom, desiredZoom, 1f - Mathf.Exp(-18f * Time.unscaledDeltaTime));
             if (Mathf.Abs(desiredZoom - zoom) < 0.0001f) zoom = desiredZoom;
